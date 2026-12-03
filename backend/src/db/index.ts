@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { mongoPersistence } from './mongoPersistence.js';
 import {
   Device,
   DevicePolicy,
@@ -161,6 +162,61 @@ class Database {
     const tempFile = `${DB_FILE}.tmp`;
     fs.writeFileSync(tempFile, JSON.stringify(this.data, null, 2), 'utf-8');
     fs.renameSync(tempFile, DB_FILE);
+    mongoPersistence.scheduleSave(this.data as Record<string, any>);
+  }
+
+  public isRemotePersistenceActive(): boolean {
+    return mongoPersistence.isConnected();
+  }
+
+  public async initRemotePersistence(): Promise<boolean> {
+    const connected = await mongoPersistence.connect();
+    if (!connected) return false;
+
+    const remoteState = await mongoPersistence.loadState();
+    if (remoteState) {
+      // Merge existing MongoDB collections into memory (preserving any missing schema defaults)
+      if (Array.isArray(remoteState.devices)) {
+        const mergedDevices = [...remoteState.devices];
+        for (const localDev of this.data.devices || []) {
+          if (!mergedDevices.some((d) => d.deviceId === localDev.deviceId)) {
+            mergedDevices.push(localDev);
+          }
+        }
+        this.data.devices = mergedDevices;
+      }
+      if (remoteState.policies && typeof remoteState.policies === 'object') {
+        this.data.policies = { ...(this.data.policies || {}), ...remoteState.policies };
+      }
+      if (Array.isArray(remoteState.commands)) this.data.commands = remoteState.commands;
+      if (Array.isArray(remoteState.logs)) this.data.logs = remoteState.logs;
+      if (Array.isArray(remoteState.appUsage)) this.data.appUsage = remoteState.appUsage;
+      if (Array.isArray(remoteState.installedApps)) this.data.installedApps = remoteState.installedApps;
+      if (Array.isArray(remoteState.photos)) this.data.photos = remoteState.photos;
+      if (Array.isArray(remoteState.recordings)) this.data.recordings = remoteState.recordings;
+      if (Array.isArray(remoteState.callLogs)) this.data.callLogs = remoteState.callLogs;
+      if (Array.isArray(remoteState.actionLogs)) this.data.actionLogs = remoteState.actionLogs;
+      if (Array.isArray(remoteState.releases)) this.data.releases = remoteState.releases;
+      if (remoteState.latestRelease) this.data.latestRelease = remoteState.latestRelease;
+      if (remoteState.biometrics) this.data.biometrics = remoteState.biometrics;
+      if (remoteState.authLockout) this.data.authLockout = remoteState.authLockout;
+      if (Array.isArray(remoteState.authAuditLogs)) this.data.authAuditLogs = remoteState.authAuditLogs;
+
+      // Sync merged state back to local disk & Mongo
+      const tempFile = `${DB_FILE}.tmp`;
+      fs.writeFileSync(tempFile, JSON.stringify(this.data, null, 2), 'utf-8');
+      fs.renameSync(tempFile, DB_FILE);
+      console.log(`[DB] Hydrated ${this.data.devices.length} device(s) from MongoDB.`);
+    } else {
+      // First-time MongoDB bootstrap: seed Mongo with current local/seed database
+      await mongoPersistence.flush(this.data as Record<string, any>);
+      console.log(`[DB] Seeded empty MongoDB with ${this.data.devices.length} device(s).`);
+    }
+    return true;
+  }
+
+  public async flushRemotePersistence(): Promise<void> {
+    await mongoPersistence.close();
   }
 
   // Devices: Return all enrolled devices permanently (never hide offline or uninstalled devices)

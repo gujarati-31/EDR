@@ -5,6 +5,7 @@ import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
 import { EDRWebSocketGateway } from './gateway/wsServer.js';
+import { db } from './db/index.js';
 import { readAndDecryptFile } from './utils/crypto.js';
 import { createDeviceRouter } from './routes/deviceRoutes.js';
 import { createPolicyRouter } from './routes/policyRoutes.js';
@@ -130,6 +131,7 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'HEALTHY',
     service: 'EDR Central Backend',
+    persistence: db.isRemotePersistenceActive() ? 'mongodb' : 'local_json',
     timestamp: new Date().toISOString(),
   });
 });
@@ -166,14 +168,29 @@ for (const d of candidateDashboardDirs) {
   }
 }
 
-// Start Server
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`===================================================`);
-  console.log(`🛡️  Android EDR Central Server is LIVE`);
-  console.log(`📡 HTTP API:      http://localhost:${PORT}/api`);
-  console.log(`⚡ WebSocket Bus: ws://localhost:${PORT}/ws`);
-  console.log(`===================================================`);
+// Start Server after hydrating persistent database (if configured)
+async function startServer() {
+  await db.initRemotePersistence();
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`===================================================`);
+    console.log(`🛡️  Android EDR Central Server is LIVE`);
+    console.log(`📡 HTTP API:      http://localhost:${PORT}/api`);
+    console.log(`⚡ WebSocket Bus: ws://localhost:${PORT}/ws`);
+    console.log(`💾 Persistence:   ${db.isRemotePersistenceActive() ? 'MongoDB (Persistent)' : 'Local JSON'}`);
+    console.log(`===================================================`);
+  });
+}
+
+process.on('SIGTERM', async () => {
+  await db.flushRemotePersistence();
+  process.exit(0);
 });
+process.on('SIGINT', async () => {
+  await db.flushRemotePersistence();
+  process.exit(0);
+});
+
+void startServer();
 
 export { app, server, wsGateway };
 
